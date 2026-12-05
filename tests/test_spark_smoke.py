@@ -1,8 +1,12 @@
 import pytest
 
+from tests.spark_support import SPARK_MARKS
+
 pytest.importorskip("pyspark")
 
 from pyspark.sql import SparkSession  # noqa: E402
+
+pytestmark = SPARK_MARKS
 
 
 def test_local_spark_session_counts_rows() -> None:

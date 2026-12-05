@@ -47,6 +47,7 @@ spark = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["spark: needs PySpark (spark extra) and Java 8/11/17"]
 pythonpath = ["."]
 
 [tool.ruff]

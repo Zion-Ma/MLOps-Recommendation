@@ -89,6 +89,57 @@ jobs:
       - name: Run DAG import tests
         run: pytest tests/test_dags.py -q
 
+  spark-tests:
+    # Needs Java 17 and the optional `spark` extra, which the main job does not install
+    # (there the Spark tests skip). Postgres backs the old-pipeline parity test.
+    name: Spark feature tests
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: public.ecr.aws/docker/library/postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: news_rec
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d news_rec"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/news_rec
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,spark]"
+
+      - name: Run database migrations
+        run: alembic upgrade head
+
+      - name: Run Spark tests
+        run: pytest -m spark -q -rs
+
   cd:
     name: Deliver API image
     runs-on: ubuntu-latest
