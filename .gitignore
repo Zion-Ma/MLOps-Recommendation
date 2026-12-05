@@ -240,3 +240,6 @@ k8s/secrets.yaml
 # Generated monitoring reports
 reports/*
 !reports/.gitkeep
+
+# graphify output
+graphify-out/

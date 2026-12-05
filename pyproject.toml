@@ -37,6 +37,9 @@ dev = [
     "pyyaml>=6.0.0",
     "pandas-stubs>=2.2.0,<3",
 ]
+spark = [
+    "pyspark==3.5.10",
+]
 # NOTE: Airflow is intentionally NOT an extra of this package. Airflow pins
 # SQLAlchemy 1.4 while the app requires SQLAlchemy 2.x, so Airflow lives in its
 # own environment (see airflow/requirements.txt), exactly as it does in
