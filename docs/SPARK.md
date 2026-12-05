@@ -52,8 +52,14 @@ code (`train_ranker`, `evaluate_ranker`); model saved to `models/ranker_pit.txt`
 | Source | Postgres ORM, per-user queries | Raw MIND TSVs |
 | Training rows | 49,995 (1,376 groups), capped at 50K impression events | 5,843,444 (156,965 groups) |
 | Evaluation rows | 9,840 (275 groups), random 20% of groups | 2,740,998 (73,152 groups), MIND dev |
-| Feature build time | not recorded | train 15.9 s, dev 10.4 s (local[*], MacBook) |
+| Feature build time | 30.4 s for 49,988 rows (one run, `time`, `--limit 50000`, local Docker Postgres) | train 15.9 s, dev 10.4 s (local[*], same MacBook) |
+| Throughput | ~1,650 rows/s | ~367K rows/s (train), ~264K rows/s (dev) |
 | LightGBM fit | n/a | 9.7 s |
+
+Per row, the Spark job is roughly 150-220x faster (≈1.6K vs 264-367K rows/s), and it also
+removes the 50K cap. Caveats: the old timing is a single run; it excludes loading MIND into
+Postgres first (the Spark job reads the TSVs directly), so the end-to-end gap is larger; and
+Spark was not timed on a 50K-row slice, so the comparison is throughput, not same-size runtime.
 
 ### Ranking quality (NDCG@10)
 
