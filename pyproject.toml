@@ -63,7 +63,7 @@ strict = true
 packages = ["app", "pipelines"]
 
 [[tool.mypy.overrides]]
-module = ["sklearn.*", "evidently.*"]
+module = ["sklearn.*", "evidently.*", "pyspark.*"]
 ignore_missing_imports = true
 
 [tool.setuptools.packages.find]

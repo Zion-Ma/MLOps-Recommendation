@@ -70,6 +70,7 @@ def main() -> None:
     train_seconds = time.perf_counter() - start
     save_model(model, args.model_path)
 
+    importance = [int(v) for v in model.booster_.feature_importance("gain")]
     results = {
         "ranker": evaluate_ranker(model, dev),
         "random_baseline": evaluate_ranker(_RandomScorer(42), dev),
@@ -79,9 +80,7 @@ def main() -> None:
         "train_groups": int(train["group_id"].nunique()),
         "dev_groups": int(dev["group_id"].nunique()),
         "train_fit_seconds": round(train_seconds, 1),
-        "feature_importance": dict(
-            zip(FEATURE_COLUMNS, (int(v) for v in model.booster_.feature_importance("gain")), strict=True)
-        ),
+        "feature_importance": dict(zip(FEATURE_COLUMNS, importance, strict=True)),
     }
     args.metrics_path.parent.mkdir(parents=True, exist_ok=True)
     args.metrics_path.write_text(json.dumps(results, indent=2))

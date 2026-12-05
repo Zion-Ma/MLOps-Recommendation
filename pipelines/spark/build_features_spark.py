@@ -162,7 +162,7 @@ def run(spark: SparkSession, news_path: Path, behaviors_path: Path, output_path:
     features = build_features(behaviors, news)
     features.write.mode("overwrite").parquet(str(output_path))
     # Count from the written files so the job is not recomputed.
-    rows = spark.read.parquet(str(output_path)).count()
+    rows = int(spark.read.parquet(str(output_path)).count())
     elapsed = time.perf_counter() - start
     logger.info("wrote %d rows to %s in %.1fs", rows, output_path, elapsed)
     return rows
