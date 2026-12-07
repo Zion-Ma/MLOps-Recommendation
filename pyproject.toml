@@ -26,6 +26,7 @@ dependencies = [
     "mlflow>=2.14.0",
     "prometheus-client>=0.20.0",
     "redis>=5.0.0",
+    "confluent-kafka>=2.6.0",
     "evidently>=0.4.0",
 ]
 

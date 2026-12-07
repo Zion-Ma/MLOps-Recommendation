@@ -13,6 +13,18 @@ docker compose -f docker-compose.yml -f docker-compose.kafka.yml stop kafka-1 ka
 
 From the host, bootstrap with `localhost:29092,localhost:39092,localhost:49092`. From other containers, use `kafka-1:19092,kafka-2:19092,kafka-3:19092`.
 
+## Publishing from the API
+
+`EVENTS_BACKEND` selects where `/events/*` writes: `postgres` (default, returns 201) or `kafka` (returns 202). In `kafka` mode the API still validates the user and article, then produces JSON to `user-events` keyed by the user's UUID, with `acks=all` and idempotence on. `KAFKA_BOOTSTRAP_SERVERS` defaults to the host ports above.
+
+```bash
+EVENTS_BACKEND=kafka uvicorn app.main:app
+```
+
+- A 202 means the event is queued in the API process, not yet stored by Kafka. Later failures are counted in `event_delivery_failures_total`.
+- A full local queue returns 503.
+- Nothing consumes the topic yet, so in `kafka` mode events do not reach Postgres.
+
 ## Topic verification
 
 Output of `kafka-topics.sh --describe` for each topic:

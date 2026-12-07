@@ -39,6 +39,11 @@ FEEDBACK_EVENTS = Counter(
     ["event_type"],
 )
 
+EVENT_DELIVERY_FAILURES = Counter(
+    "event_delivery_failures_total",
+    "Feedback events that Kafka failed to accept after being queued",
+)
+
 
 def _route_template(request: Request) -> str:
     # Use the route template (e.g. /recommendations/{user_id}) instead of the raw
