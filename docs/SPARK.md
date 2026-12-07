@@ -68,7 +68,7 @@ Spark was not timed on a 50K-row slice, so the comparison is throughput, not sam
 | **Spark features, trained on train, evaluated on dev** | **0.363** | 0.321 | 0.938 |
 | Random baseline (dev) | 0.287 | 0.246 | 0.903 |
 | Popularity baseline (dev, `article_popularity`) | 0.352 | 0.315 | 0.930 |
-| Old pipeline (docs/RESULTS.md) | 0.750 | 0.749 | 0.973 |
+| Old pipeline (superseded) | 0.750 | 0.749 | 0.973 |
 
 **The 0.750 and 0.363 are not comparable.** The old number came from a random 20% split of
 impression groups out of a 50K-row sample, with leaky features: popularity and user history
