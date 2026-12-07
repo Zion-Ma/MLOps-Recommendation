@@ -225,6 +225,8 @@ tied candidates falls back to the dense rerank stage. Fixes itself once live
 impressions logged through the API (which carry real retrieval scores) feed
 retraining.
 
+> **Superseded:** these figures still used clicks made after each impression. See [SPARK.md](SPARK.md) for the point-in-time results (NDCG@10 0.363 on MIND dev).
+
 ---
 
 ## 12. Dataset build crashed: `KeyError: 'mind_impression_id'`
@@ -291,6 +293,8 @@ on the candidate; the user's clicks on the candidate are also dropped from the
 history used for category affinity (drop-one). Honest metrics after the fix:
 NDCG@10 0.750, MRR 0.749, Recall@50 0.973 (held-out 20% group split, 275
 validation impression groups) vs 0.285/0.241/0.921 random baseline.
+
+> **Superseded:** these figures still used clicks made after each impression. See [SPARK.md](SPARK.md) for the point-in-time results (NDCG@10 0.363 on MIND dev).
 
 **Lesson** — when a ranking metric looks too good, check whether any feature
 can see the label. Compare feature distributions grouped by label

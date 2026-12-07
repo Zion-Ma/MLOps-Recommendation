@@ -8,16 +8,14 @@ retraining, model registry, Kubernetes deployment, and monitoring with drift det
 
 | | |
 | --- | --- |
-| Ranking quality | **0.750 NDCG@10**, 0.749 MRR, 0.973 Recall@50 on a held-out split (2.6x a random baseline) |
-| Training data | 11.2M MIND events, 50K users, 51.5K articles; ranker trained on 50K impressions |
+| Ranking quality | **0.363 NDCG@10** vs 0.352 for a popularity baseline, on MIND dev |
+| Training data | ranker evaluated above trained on 5.84M candidate rows (157K impressions) of MIND train |
 | Serving latency | cold path p50 **206 ms** / p95 **246 ms**; Redis-cached p50 3 ms |
 | Orchestration | 3 Airflow DAGs, every step an isolated `KubernetesPodOperator` pod |
 | Quality gates | 122 tests (115 app + 7 DAG), `mypy --strict`, ruff, 41 Kubernetes manifest checks, CI-validated DAGs |
 
-Full methodology, baselines and reproduction commands: [docs/RESULTS.md](docs/RESULTS.md).
-A catch worth noting: the first training run scored 0.962 NDCG@10 because of label
-leakage in the popularity feature; it was found by auditing feature distributions and
-fixed before reporting (see [TROUBLESHOOTING #15](docs/TROUBLESHOOTING.md)).
+**Leak fix:** popularity and category affinity now use only clicks made strictly before each impression; the earlier pipeline also counted later clicks, so its scores were inflated.
+Method, baselines and caveats: [docs/SPARK.md](docs/SPARK.md).
 
 ## Data sources
 
@@ -242,8 +240,8 @@ local use; Kubernetes injects them from `k8s/configmap.yaml` and the secret).
   similarity reorders it semantically before the learned ranker. Candidate embeddings
   come precomputed from Qdrant, which cut cold-path p95 latency 7.7x versus
   re-encoding candidates per request.
-- **Leak-free features.** Popularity is built from global click counts excluding the
-  user's own clicks, so training matches what serving can observe.
+- **Point-in-time features.** The Spark job builds popularity and category affinity only from
+  clicks strictly before each impression ([docs/SPARK.md](docs/SPARK.md)).
 - **Evaluation-gated promotion.** `evaluate_model --min-ndcg` fails the retraining DAG
   before `promote_model` can move the MLflow `production` alias.
 - **Airflow orchestrates, pods work.** Every pipeline step runs in an isolated pod from

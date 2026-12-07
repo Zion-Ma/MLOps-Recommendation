@@ -12,29 +12,25 @@ Reproduction commands at the bottom.
 | Clicks | 5,343,598 |
 | Users | 50,058 |
 | Articles | 51,555 |
-| Ranking dataset | 49,995 rows / 1,376 impression groups |
+| Ranking dataset (train) | 5,843,444 rows / 156,965 impression groups |
+| Ranking dataset (dev) | 2,740,998 rows / 73,152 impression groups |
 
 ## Offline ranking quality
 
-Held-out 20% group split (9,840 rows, 275 impression groups). Model:
-LightGBM lambdarank, registered in MLflow as `news-lightgbm-ranker` v1,
-promoted to the `production` alias.
+LightGBM lambdarank on point-in-time Spark features, trained on MIND train and
+evaluated on MIND dev (a later time period).
 
-| Metric | LightGBM ranker | Random baseline | Popularity baseline |
-| --- | --- | --- | --- |
-| NDCG@10 | **0.750** | 0.285 | 0.294 |
-| MRR | **0.749** | 0.241 | 0.255 |
-| Recall@50 | **0.973** | 0.921 | 0.917 |
+| Model | NDCG@10 | MRR |
+| --- | --- | --- |
+| LightGBM ranker | **0.363** | 0.321 |
+| Popularity baseline | 0.352 | 0.315 |
+| Random baseline | 0.287 | 0.246 |
 
-NDCG@10 is 2.6x the random baseline (+163% relative).
+**Leak fix:** popularity and category affinity now use only clicks made strictly before each impression; the earlier pipeline also counted later clicks, so its scores were inflated.
+The gain over popularity is small (+0.011). Details and caveats: [SPARK.md](SPARK.md).
 
-**Leakage audit.** The first training run scored 0.962 NDCG@10. A feature
-audit showed `article_popularity` was derived from the user's own click list
-and therefore contained the label (popularity > 0 for 99.7% of positives vs
-0.7% of negatives). After rebuilding the feature from global click counts
-(minus the user's own clicks) and dropping the candidate from the click
-history used for category affinity, the honest score is the 0.750 above.
-Details in TROUBLESHOOTING.md #15.
+This model (`models/ranker_pit.txt`) is evaluated offline only; it has not been
+promoted or deployed to the API.
 
 ## Serving latency
 
@@ -98,11 +94,16 @@ hit rate exists yet, so no blended latency is claimed.
 ## Reproduction
 
 ```bash
-python -m pipelines.build_ranking_dataset --output-path data/ranking_features_v3.parquet --limit 50000
-python -m pipelines.train_ranker --input-path data/ranking_features_v3.parquet \
-  --output-path models/ranker_v3.txt --mlflow-tracking-uri http://localhost:5001 --register-model
-python -m pipelines.evaluate_model --model-path models/ranker_v3.txt \
-  --dataset-path data/ranking_features_v3.parquet --output-path reports/eval_metrics.json
+export JAVA_HOME=$(/usr/libexec/java_home -v 17)
+for split in train dev; do
+  python -m pipelines.spark.build_features_spark \
+    --news-path data/mind/$split/MINDsmall_$split/news.tsv \
+    --behaviors-path data/mind/$split/MINDsmall_$split/behaviors.tsv \
+    --output-path data/features_pit_$split
+done
+python -m pipelines.spark.train_eval_pit --train-path data/features_pit_train \
+  --dev-path data/features_pit_dev --model-path models/ranker_pit.txt \
+  --metrics-path reports/ranker_pit_metrics.json
 ```
 
 Latency: time repeated `GET /recommendations/{user_id}` calls for 30 distinct
@@ -114,13 +115,11 @@ users, first hit vs second hit (Redis cache TTL 300s).
 
 **News Recommendation System with MLOps Pipeline**
 
-- Trained a LightGBM learning-to-rank model on 50K impressions sampled from
-  5.8M historical Microsoft MIND interactions, reaching 0.75 NDCG@10 and
-  0.97 Recall@50 on a held-out split (2.6x a random-order baseline), with
-  MLflow-tracked runs and evaluation-gated promotion to a production alias
-- Caught label leakage that had inflated NDCG@10 to 0.96 by auditing feature
-  distributions against labels, then rebuilt the popularity feature from
-  global click counts so training matched what serving observes
+- Trained a LightGBM learning-to-rank model on 5.8M Microsoft MIND candidate
+  rows, reaching 0.363 NDCG@10 on the later MIND dev period vs 0.352 for a
+  popularity baseline
+- Found that features counted clicks made after each impression, and rebuilt
+  them in PySpark to be point-in-time correct
 - Profiled the FastAPI serving pipeline (OpenSearch BM25 overretrieval of
   200+ candidates, SentenceTransformers dense reranking, LightGBM scoring),
   identified per-request candidate re-encoding as the bottleneck, and cut
