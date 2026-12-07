@@ -23,7 +23,48 @@ EVENTS_BACKEND=kafka uvicorn app.main:app
 
 - A 202 means the event is queued in the API process, not yet stored by Kafka. Later failures are counted in `event_delivery_failures_total`.
 - A full local queue returns 503.
-- Nothing consumes the topic yet, so in `kafka` mode events do not reach Postgres.
+- In `kafka` mode events reach Postgres only while the consumer below is running.
+
+## Consuming into Postgres
+
+`pipelines/kafka/event_consumer.py` (group `events-writer`) writes `user-events` to the `user_events` table. It needs the database schema to be migrated.
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.kafka.yml up -d --build events-consumer
+```
+
+**Delivery guarantee:** at-least-once delivery plus an idempotent write. Offsets are committed only after the database transaction commits and every dead-lettered message in the batch is acked. The row id is the message's `event_id` and the insert uses `ON CONFLICT DO NOTHING`, so a redelivered message never creates a second row.
+
+**Dead-letter topic:** a message goes to `user-events.dlq` if it fails schema validation, or if the database refuses the row (for example an unknown article), so it can't block its partition. The original key and value are kept; the `error` and `source` headers give the reason and the origin `topic/partition/offset`.
+
+**Failures:** if the DLQ write or the database commit fails, the consumer logs the error and exits with status 1 without committing. It has no restart policy, so start it again once the cause is fixed. On SIGTERM it finishes the current batch, commits and closes.
+
+**Metrics** (port 9100 in each replica): `events_consumer_consumed_total`, `events_consumer_inserted_total`, `events_consumer_duplicates_skipped_total`, `events_consumer_dlq_total` and `events_consumer_lag{partition}`. Lag is not reported for a replica that has stopped.
+
+### Partition split across 2 replicas
+
+Compose runs 2 replicas. Kafka gives each partition to exactly one member of the group, so each replica gets 3 of the 6:
+
+| Replica (by host) | Partitions |
+|---|---|
+| `172.19.0.7` | 0, 1, 2 |
+| `172.19.0.6` | 3, 4, 5 |
+
+Which replica gets which half can change on a rebalance. If one stops, the other takes all 6; more than 6 replicas would leave some idle.
+
+Output of `kafka-consumer-groups.sh --bootstrap-server kafka-1:19092 --describe --group events-writer` (`-` means nothing has been written to that partition):
+
+```text
+GROUP           TOPIC           PARTITION  CURRENT-OFFSET  LOG-END-OFFSET  LAG  CONSUMER-ID                                   HOST
+events-writer   user-events     0          -               0               -    rdkafka-3a98a790-1d2b-4ff3-8344-236e97ced330  /172.19.0.7
+events-writer   user-events     1          -               0               -    rdkafka-3a98a790-1d2b-4ff3-8344-236e97ced330  /172.19.0.7
+events-writer   user-events     2          2               2               0    rdkafka-3a98a790-1d2b-4ff3-8344-236e97ced330  /172.19.0.7
+events-writer   user-events     3          -               0               -    rdkafka-f7d6a139-ba4b-461c-a7b0-532bce1cd769  /172.19.0.6
+events-writer   user-events     4          -               0               -    rdkafka-f7d6a139-ba4b-461c-a7b0-532bce1cd769  /172.19.0.6
+events-writer   user-events     5          2               2               0    rdkafka-f7d6a139-ba4b-461c-a7b0-532bce1cd769  /172.19.0.6
+```
+
+(The `CLIENT-ID` column is omitted.) Partition 5's two messages were hand-sent with the Java console producer, which hashes keys differently from the API's client. Per-user ordering holds only if every producer uses the same partitioner.
 
 ## Topic verification
 

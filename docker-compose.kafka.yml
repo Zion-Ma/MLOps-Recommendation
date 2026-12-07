@@ -68,6 +68,22 @@ services:
     volumes:
       - kafka_3_data:/var/lib/kafka/data
 
+  events-consumer:
+    build: .
+    command: ["python", "-m", "pipelines.kafka.event_consumer"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://postgres:postgres@postgres:5432/news_rec
+      KAFKA_BOOTSTRAP_SERVERS: kafka-1:19092,kafka-2:19092,kafka-3:19092
+    # No published ports, so replicas don't collide; Prometheus scrapes :9100.
+    deploy:
+      replicas: 2
+    stop_grace_period: 60s
+    depends_on:
+      postgres:
+        condition: service_started
+      kafka-init:
+        condition: service_completed_successfully
+
   # One-shot: creates the topics, then exits. Safe to re-run.
   kafka-init:
     image: apache/kafka:4.4.0
