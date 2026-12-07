@@ -25,11 +25,11 @@ Topic: user-events	TopicId: EX5V_rpQTSmDwbox7MQ9iw	PartitionCount: 6	Replication
 	Topic: user-events	Partition: 3	Leader: 2	Replicas: 2,3,1	Isr: 2,3,1	Elr: 	LastKnownElr: 
 	Topic: user-events	Partition: 4	Leader: 3	Replicas: 3,1,2	Isr: 3,1,2	Elr: 	LastKnownElr: 
 	Topic: user-events	Partition: 5	Leader: 1	Replicas: 1,2,3	Isr: 1,2,3	Elr: 	LastKnownElr: 
-Topic: user-events.dlq	TopicId: _sqZB2H5RgChIjsJM3Yxmg	PartitionCount: 1	ReplicationFactor: 3	Configs: min.insync.replicas=1
+Topic: user-events.dlq	TopicId: _sqZB2H5RgChIjsJM3Yxmg	PartitionCount: 1	ReplicationFactor: 3	Configs: min.insync.replicas=2
 	Topic: user-events.dlq	Partition: 0	Leader: 2	Replicas: 2,3,1	Isr: 2,3,1	Elr: 	LastKnownElr: 
 ```
 
-`user-events.dlq` shows `min.insync.replicas=1` because it was not overridden and 1 is the default. Kafka warns that names containing `.` and `_` can collide in metrics; avoid creating a `user-events_dlq`.
+Kafka warns that names containing `.` and `_` can collide in metrics; avoid creating a `user-events_dlq`.
 
 ## Settings
 
@@ -40,7 +40,7 @@ Topic: user-events.dlq	TopicId: _sqZB2H5RgChIjsJM3Yxmg	PartitionCount: 1	Replica
 | `user-events`, 6 partitions | Splits the topic so up to 6 consumers in one group can read in parallel, with ordering guaranteed only within a partition. |
 | `user-events.dlq`, 1 partition | A dead-letter topic for events that can't be processed, where low volume makes one ordered partition enough. |
 | Replication factor 3 | Every partition is stored on all three brokers, so the data survives the loss of a broker. |
-| `min.insync.replicas=2` | With `acks=all`, a write succeeds only if at least 2 replicas are in sync, so one broker can be down without blocking writes. |
+| `min.insync.replicas=2` | With `acks=all`, a write succeeds only if at least 2 replicas are in sync, so one broker can be down without blocking writes (set on both topics). |
 
 ### Cluster
 
