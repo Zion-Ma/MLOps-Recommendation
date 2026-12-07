@@ -115,3 +115,76 @@ Kafka warns that names containing `.` and `_` can collide in metrics; avoid crea
 | `KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=3` | Replicates transaction state across all brokers. |
 | `KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=2` | Requires 2 in-sync replicas for transaction state writes. |
 | `KAFKA_HEAP_OPTS` | Caps each JVM heap at 512 MB to fit a laptop. |
+
+## Fault drill (2026-12-07)
+
+One run on a single MacBook: 3 brokers, 2 consumer replicas and Postgres all in Docker, with about 11.2M rows already in `user_events`. Nothing was tuned.
+
+**Input:** 600,000 replayed events built from MIND dev behaviors, sent at 2,000/s. The script drops events whose article isn't in the local database before sending (13,956 of the dev articles are missing), so these are not the full MIND dev set. 44,057 missing users were created first.
+
+```bash
+python -m scripts.replay_mind_events --news data/mind/dev/MINDsmall_dev/news.tsv \
+  --behaviors data/mind/dev/MINDsmall_dev/behaviors.tsv --limit 600000 --run-id drill-1
+```
+
+| Time | Action |
+|---|---|
+| 60 s | `docker stop` of broker `kafka-2` |
+| 120 s | `docker start` of `kafka-2` |
+| 181 s | `docker kill` (SIGKILL, exit code 137) of consumer replica 1 |
+| 210 s | `docker start` of replica 1 |
+| 300 s | Replay ends |
+
+### Results
+
+| Measure | Result |
+|---|---|
+| Events acked | 600,000 of 600,000 |
+| Producer delivery failures | 0 |
+| Rows for `drill-1` | 600,000 (none lost, none duplicated) |
+| New dead-lettered messages | 0 |
+| **Duplicates skipped** | **0** |
+| Max consumer lag, all partitions | 68,390 (at 245 s) |
+| Max consumer lag, one partition | 20,329 |
+| Lag back to 0 | 19.5 s after the replay ended (139 s after the kill) |
+| Producer throughput | 2,000 acked/s |
+| End-to-end throughput | about 1,880 rows/s (600,000 rows in 320 s) |
+
+### What happened
+
+- **Broker outage:** no delivery failures. Peak lag was about 6,500 after the stop and 6,600 after the restart, against 4,700 in the first minute, and fell back within about 10 s each time.
+- **Produce latency was not measured.** Sent-minus-acked, logged every 5 s, showed no visible rise around the stop, but that is too coarse to show a short spike during leader election.
+- **Consumer kill:** partitions 0-2 were not consumed for about 45 s. When replica 1 rejoined at 210 s, all 6 partitions stalled until about 226 s. Both are consistent with the group waiting for the dead member's session (45 s by default) to expire, though this was not confirmed in broker logs.
+- **Idempotency was not exercised.** No message was redelivered into an already written row, so this run does not show duplicate skipping under a crash. That needs the kill to land between the database commit and the offset commit. The behavior is covered by `tests/test_event_consumer.py`.
+- The killed replica's counters reset, so they were sampled about once a second. Sampled inserts total 599,500; the other 500 rows were counted after its last sample.
+
+## Fault injection: crash after DB commit, before offset commit (2026-12-07)
+
+A separate test from the drill above. **The crash timing was forced**: a test-only switch makes the consumer SIGKILL itself after the database commit and before the offset commit. It is off by default, and the crash variable is read only when test mode is on (`EVENTS_CONSUMER_TEST_MODE=1`).
+
+**Pass criteria:** duplicates skipped equals the size of the redelivered batch, and the row count stays unchanged.
+
+Procedure:
+
+```bash
+C="docker compose -f docker-compose.yml -f docker-compose.kafka.yml"   # bash; in zsh use ${=C}
+$C stop events-consumer
+python -m scripts.replay_mind_events --news data/mind/dev/MINDsmall_dev/news.tsv \
+  --behaviors data/mind/dev/MINDsmall_dev/behaviors.tsv --limit 200 --run-id fault-1
+# The shell keeps Python from being PID 1, which would ignore its own SIGKILL.
+$C run --name fault-consumer --no-deps \
+  -e EVENTS_CONSUMER_TEST_MODE=1 -e EVENTS_CONSUMER_CRASH_AFTER_DB_COMMIT=1 \
+  events-consumer sh -c 'python -m pipelines.kafka.event_consumer; exit $?'
+docker rm fault-consumer
+$C start events-consumer   # 2 normal replicas
+```
+
+| Measure | After the crash | After redelivery |
+|---|---|---|
+| Rows for `fault-1` | 200 | 200 |
+| Group committed offsets (sum) | 600,004 (unchanged) | 600,204 |
+| Log end offsets (sum) | 600,204 | 600,204 |
+| Duplicates skipped | | 200 (113 + 87 across the replicas) |
+| Rows inserted by the replicas | | 0 |
+
+The killed consumer logged a 200-message batch and exited with code 137. **Result: pass.**

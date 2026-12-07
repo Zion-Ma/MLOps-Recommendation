@@ -143,6 +143,23 @@ def _dead_letter(producer: Producer, rejected: list[tuple[Message, str]]) -> Non
         raise DeadLetterError(f"{len(rejected) - acked} message(s) not acked: {detail}")
 
 
+def _inject_crash_after_db_commit(batch_size: int) -> None:
+    """Fault injection for drills: SIGKILL between the DB and offset commits.
+
+    Off by default. The crash switch is read only when test mode is on. SIGKILL
+    has no effect on a container's PID 1, so run the consumer under a shell.
+    """
+    if os.getenv("EVENTS_CONSUMER_TEST_MODE") != "1":
+        return
+    if os.getenv("EVENTS_CONSUMER_CRASH_AFTER_DB_COMMIT") != "1":
+        return
+    logger.warning(
+        "FAULT INJECTION: killing after DB commit of %d messages, offsets not committed",
+        batch_size,
+    )
+    os.kill(os.getpid(), signal.SIGKILL)
+
+
 def process_batch(
     consumer: Consumer,
     producer: Producer,
@@ -166,6 +183,7 @@ def process_batch(
         rejected = _write(db, messages)
     if rejected:
         _dead_letter(producer, rejected)
+    _inject_crash_after_db_commit(len(messages))
 
     # Reached only if the database commit and every DLQ ack succeeded.
     next_offsets: dict[tuple[str, int], int] = {}

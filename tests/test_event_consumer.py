@@ -169,3 +169,25 @@ def test_stop_during_batch_finishes_and_commits(db):
     assert rows(db, body["event_id"]) == 1
     consumer.commit.assert_called_once()
     consumer.close.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("env", "kills"),
+    [
+        ({}, False),
+        ({"EVENTS_CONSUMER_CRASH_AFTER_DB_COMMIT": "1"}, False),  # not in test mode
+        ({"EVENTS_CONSUMER_TEST_MODE": "1"}, False),
+        ({"EVENTS_CONSUMER_TEST_MODE": "1", "EVENTS_CONSUMER_CRASH_AFTER_DB_COMMIT": "1"}, True),
+    ],
+)
+def test_crash_injection_is_off_unless_both_switches_are_set(db, monkeypatch, env, kills):
+    monkeypatch.delenv("EVENTS_CONSUMER_TEST_MODE", raising=False)
+    monkeypatch.delenv("EVENTS_CONSUMER_CRASH_AFTER_DB_COMMIT", raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    kill = MagicMock()
+    monkeypatch.setattr(ec.os, "kill", kill)
+
+    ec.process_batch(MagicMock(), MagicMock(), TestingSessionLocal, [message(encode(event(db)))])
+
+    assert kill.called is kills
