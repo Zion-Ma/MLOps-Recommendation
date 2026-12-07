@@ -3,6 +3,8 @@
 A production-style news recommendation system covering the full ML lifecycle: daily
 ingestion, hybrid retrieval, learning-to-rank serving, feedback logging, scheduled
 retraining, model registry, Kubernetes deployment, and monitoring with drift detection.
+Feedback events can flow through **Kafka**, and **Spark** builds point-in-time features in
+batch and counts trending clicks with Structured Streaming.
 
 ## Highlights
 
@@ -10,6 +12,8 @@ retraining, model registry, Kubernetes deployment, and monitoring with drift det
 | --- | --- |
 | Ranking quality | **0.363 NDCG@10** vs 0.352 for a popularity baseline, on MIND dev |
 | Training data | ranker evaluated above trained on 5.84M candidate rows (157K impressions) of MIND train |
+| Event pipeline | Kafka drill (broker stop + consumer kill): 600,000 events acked, 600,000 rows, none lost or duplicated ([docs/KAFKA.md](docs/KAFKA.md)) |
+| Stream processing | with **shortened windows**, 10 of 10 trending windows in Redis matched SQL across a job kill and restart ([docs/SPARK.md](docs/SPARK.md)) |
 | Serving latency | cold path p50 **206 ms** / p95 **246 ms**; Redis-cached p50 3 ms |
 | Orchestration | 3 Airflow DAGs, every step an isolated `KubernetesPodOperator` pod |
 | Quality gates | 122 tests (115 app + 7 DAG), `mypy --strict`, ruff, 41 Kubernetes manifest checks, CI-validated DAGs |
@@ -17,40 +21,50 @@ retraining, model registry, Kubernetes deployment, and monitoring with drift det
 **Leak fix:** popularity and category affinity now use only clicks made strictly before each impression; the earlier pipeline also counted later clicks, so its scores were inflated.
 Method, baselines and caveats: [docs/SPARK.md](docs/SPARK.md).
 
+## Architecture
+
+```text
+SERVING
+  Hacker News API --daily ingestion--> PostgreSQL article store
+    --> OpenSearch BM25 overretrieval --> SentenceTransformers dense reranking
+    --> LightGBM ranker --> FastAPI recommendation service <--> Redis response cache
+
+FEEDBACK EVENTS (impression / click / dwell / skip)
+  FastAPI --EVENTS_BACKEND=postgres (default)--------------------> PostgreSQL
+  FastAPI --EVENTS_BACKEND=kafka--> Kafka "user-events"
+                                      |--> idempotent consumer --> PostgreSQL
+                                      |--> Spark Structured Streaming --> Redis trending counts
+
+OFFLINE
+  MIND TSVs --> Spark batch point-in-time features --> LightGBM train + evaluate
+  Airflow retraining DAG --> MLflow registry (evaluation gate --> production alias)
+  Prometheus + Grafana + Evidently monitoring
+```
+
+**Stack:** FastAPI · SQLAlchemy 2 · PostgreSQL · Redis · Apache Kafka · Apache Spark ·
+OpenSearch · Qdrant · SentenceTransformers · LightGBM · MLflow · Apache Airflow · Docker ·
+Kubernetes · Prometheus · Grafana · Evidently AI
+
+## Event pipeline
+
+Runs locally with Docker Compose; the API writes straight to PostgreSQL unless
+`EVENTS_BACKEND=kafka`.
+
+- **API -> Kafka -> PostgreSQL.** The API produces to `user-events` (3 brokers, replication
+  factor 3, `min.insync.replicas=2`) with `acks=all`. The consumer delivers at-least-once
+  with an idempotent write, and sends invalid or refused messages to a dead-letter topic.
+  Fault drill and forced-crash test: [docs/KAFKA.md](docs/KAFKA.md).
+- **Kafka -> Spark Structured Streaming -> Redis.** Clicks per article in 1 hour windows
+  sliding every 5 minutes, meant as a trending signal for cold-start users. **The API does
+  not read it yet.** The kill/restart drill used shortened windows (5 minute window,
+  1 minute slide, 30 second watermark): [docs/SPARK.md](docs/SPARK.md).
+
 ## Data sources
 
 - **MIND** (Microsoft News dataset): historical impressions and clicks for offline
   training and evaluation.
 - **Hacker News Algolia API**: continuously changing content for daily ingestion, so
   retrieval indexes and retraining see fresh data.
-
-## Architecture
-
-```text
-Daily Article Ingestion (Hacker News API)
-        ↓
-PostgreSQL Article Store
-        ↓
-OpenSearch BM25 Overretrieval (high-recall candidate pool)
-        ↓
-SentenceTransformers Dense Reranking (cosine similarity)
-        ↓
-LightGBM Learning-to-Rank (NDCG-optimized)
-        ↓
-FastAPI Recommendation Service  ←→  Redis response cache
-        ↓
-User Feedback Logging (impression / click / dwell / skip)
-        ↓
-Airflow Retraining DAG (KubernetesPodOperator)
-        ↓
-MLflow Model Registry (evaluation gate → production alias)
-        ↓
-Prometheus + Grafana + Evidently Monitoring
-```
-
-**Stack:** FastAPI · SQLAlchemy 2 · PostgreSQL · Redis · OpenSearch · Qdrant ·
-SentenceTransformers · LightGBM · MLflow · Apache Airflow · Docker · Kubernetes ·
-Prometheus · Grafana · Evidently AI
 
 ## Repository layout
 
@@ -62,8 +76,10 @@ app/
   features/       ranking feature engineering
   monitoring/     Prometheus metrics + middleware
   db/             SQLAlchemy models, repositories, sessions
+  streaming/      Kafka event producer
 pipelines/        CLI pipelines (ingestion, indexing, training, evaluation,
                   promotion, CTR/latency/drift monitoring, alerting)
+  kafka/, spark/  event consumer; batch features and streaming trending job
 airflow/dags/     daily_ingestion, weekly_retraining, monitoring DAGs
 k8s/              Kubernetes manifests (API + full infra + RBAC + jobs)
 monitoring/       Prometheus scrape config, Grafana provisioning + dashboard
@@ -251,6 +267,11 @@ local use; Kubernetes injects them from `k8s/configmap.yaml` and the secret).
 
 ## Known limitations
 
+- **Spark outputs are not wired into serving or retraining.** The Airflow DAG still builds
+  features with `build_ranking_dataset`, not the point-in-time Spark job; the ranker trained
+  on Spark features is evaluated offline only; and cold-start users still get recency
+  ranking, not the Redis trending counts.
+- **Kafka and the streaming job are local only**, with no Kubernetes manifests.
 - **The retraining loop is not fully closed.** The weekly DAG rebuilds its dataset from
   historical MIND impressions; live impressions logged by the API are not yet joined
   to subsequent clicks into labeled impression groups.
