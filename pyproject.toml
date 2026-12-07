@@ -67,6 +67,11 @@ packages = ["app", "pipelines"]
 module = ["sklearn.*", "evidently.*", "pyspark.*"]
 ignore_missing_imports = true
 
+# CI's main job has no pyspark, so its listener base class is Any there.
+[[tool.mypy.overrides]]
+module = ["pipelines.spark.stream_popularity"]
+disallow_subclassing_any = false
+
 [tool.setuptools.packages.find]
 include = ["app*", "pipelines*", "scripts*"]
 exclude = [

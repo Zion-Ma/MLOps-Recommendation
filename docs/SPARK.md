@@ -91,3 +91,59 @@ between `article_popularity` and `user_category_affinity`; the three retrieval s
 - Dev features are computed from dev data only: popularity counts dev-period clicks and
   history, not train-period clicks. Train and dev popularity therefore have different scales.
 - Single run, no hyperparameter tuning, one seed.
+
+## Streaming: trending articles
+
+`pipelines/spark/stream_popularity.py` reads `user-events`, keeps clicks and counts them per article in 1 hour windows that slide every 5 minutes, with a 10 minute watermark. Run it with Kafka and Redis up:
+
+```bash
+make stream-popularity
+```
+
+Redis holds the newest complete window in the hash `trending:1h` (article id -> clicks) and its end in `trending:1h:window_end`, both with a 2 hour TTL. Counts are absolute, so a re-run micro-batch writes the same values. The checkpoint is in `data/checkpoints/trending_1h`; delete it to start again from the earliest offset.
+
+- **`event_time` is wall clock.** The API and the replay script stamp events when they create them; MIND timestamps are not sent.
+- A window is published only after events 10 minutes past its end arrive. With no traffic nothing new is published and the keys expire.
+- `dropped_by_watermark` counts partial aggregate rows, not events: one late click can add 12, one per window it falls in.
+
+### Live run (2026-12-07, one MacBook)
+
+The job first read 600,204 messages already in the topic, then followed a 30,000 event replay at 20/s (`run_id` `stream-1`).
+
+| Check | Result |
+|---|---|
+| SIGKILL, 60 s down, restart | Same query id, resumed at batch 17 and read the 1,845 waiting messages |
+| One click dated a day old | `dropped_by_watermark=12` in one batch, 0 otherwise |
+| Window ending 21:15 UTC, Redis vs Postgres clicks | identical: 165 articles, 480 clicks |
+| Steady-state batch duration | about 1 s per 600 messages |
+| State rows | up to 9,779 during the backlog, 2,947 at the end |
+
+The Redis comparison covers a window that spans the restart. A re-run of an already written micro-batch was not forced.
+
+### Flags
+
+`--window`, `--slide` and `--watermark` default to 1 hour, 5 minutes and 10 minutes. Pass them with `make stream-popularity ARGS="--window '5 minutes' --slide '1 minute' --watermark '30 seconds'"`. Use a new `--checkpoint` directory when changing them. `--starting-offsets` (default `earliest`) applies only to an empty checkpoint. The Redis keys keep the name `trending:1h` whatever the window length.
+
+## Streaming drill with shortened windows (2026-12-07)
+
+**This drill used shortened windows: 5 minute window, 1 minute slide, 30 second watermark.** Its timings do not describe the 1 hour / 5 minute / 10 minute defaults.
+
+1,200,000 replayed events (`run_id` `stream-2`) at 2,000/s for 600 s, one MacBook, 30 s trigger, new checkpoint starting at `latest`. Five minutes in, the job was SIGKILLed (no processes survived) and started again from the checkpoint about 30 s later.
+
+| Measure | Result |
+|---|---|
+| Redis vs SQL (`user_events` clicks, same window) | **10 of 10 published windows identical**, article by article (5 full, 5 partial at the start) |
+| Last window, ending 21:59 UTC | 785 articles, 22,426 clicks in both |
+| Events acked / rows in `user_events` | 1,200,000 / 1,200,000 |
+| Input rate | 2,000 events/s; the job kept up |
+| Processing rate within a batch, median | about 29,800 rows/s |
+| Batch duration p50 / p95 / max | 1.7 s / 3.7 s / 5.6 s (21 batches with input) |
+| Delay from `event_time` to Redis write p50 / p95 / max | 100.5 s / 137.3 s / 151.7 s |
+| Recovery: restart to first Redis write | 10.8 s (40.9 s after the kill, including the downtime) |
+| Recovery: restart to backlog processed | about 24 s |
+| Rows dropped by the watermark | 0 |
+
+- **Delay** is measured per click, to the first Redis write of a window containing it (42,379 clicks). The 2,793 clicks after the last published window are excluded: no later events arrived to close their windows. The delay includes waiting for the window to end, the watermark and the 30 s trigger.
+- **Batch duration** percentiles come from only 21 batches, and the batch interrupted by the kill logged nothing.
+- Windows were captured by polling Redis every 0.5 s, and SQL counts were taken after the database consumers reached lag 0.
+- This was one run with one kill. It does not show that every possible crash point is safe.
